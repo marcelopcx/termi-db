@@ -33,6 +33,7 @@ termi-db                                  # Abre tus conexiones guardadas
 termi-db ./mi_base.sqlite                 # Abre un archivo SQLite directo
 termi-db postgres://user:pass@host/db     # Conecta directo a PostgreSQL
 termi-db mysql://user:pass@host/db        # Conecta directo a MySQL / MariaDB
+termi-db --scripts ~/mi_carpeta_sql       # Carpeta personalizada de scripts .sql
 termi-db --read-only                      # Modo seguro solo lectura
 termi-db --demo                           # Base SQLite interactiva de ejemplo
 ```
@@ -46,8 +47,8 @@ alias db='termi-db --read-only'
 ## Qué incluye
 
 - **3 motores integrados**: **SQLite** embebido (`rusqlite`), **PostgreSQL** (con TLS automático para nube/remoto) y **MySQL / MariaDB** (con TLS), gestionados desde un selector de conexiones (`F3`).
-- **Explorador de esquema**: lista tablas y vistas con conteo de filas y filtro rápido (`/`), cargando los datos y metadatos al instante con `Enter` o clic.
-- **Editor SQL integrado (`i`) + `$EDITOR` (`e`)**: resaltado de palabras clave SQL, cadenas y números; ejecución inmediata con `F5` o `Ctrl+Enter`.
+- **Explorador de esquema y scripts `.sql` (`S`)**: alterna el panel izquierdo entre **Tablas/vistas** (con conteo de filas y filtro `/`) y tus **Scripts `.sql`** guardados en `~/sql` (o `--scripts`), con creación (`n`), renombrado (`r`), borrado (`d`) y guardado directo con `Ctrl+S`.
+- **Editor SQL integrado (`i`) + `$EDITOR` (`e`)**: resaltado de palabras clave SQL, cadenas y números; ejecución inmediata con `F5` o `Ctrl+Enter`, e historial persistente en `~/.config/termi-db/history.json`.
 - **Grid interactivo y vistas (`1`–`4`)**: navegación celda por celda, ordenamiento por columna (`o`), paginación (`[` / `]`), inspector de celda completa (`Enter`), vista de **Estructura** (`2`), **DDL e índices** (`3`), **Historial** (`4`) y zoom a pantalla completa (`z`).
 - **Modo `SOLO LECTURA` por defecto**: bloquea `INSERT`, `UPDATE`, `DELETE`, `DROP` y `ALTER` para evitar accidentes en producción; alternable al vuelo con `Ctrl+R`.
 - **Portapapeles y exportación**: copia una celda (`y`), copia la fila completa como JSON (`Ctrl+Y` o clic derecho), exporta cualquier resultado a **CSV** o **JSON** (`x`) y alterna entre 5 temas truecolor (`F2`).
@@ -66,7 +67,9 @@ Todo funciona también con el ratón (clic en tablas, pestañas y botón ejecuta
 | `1` / `2` / `3` / `4` | Pestañas: Datos, Estructura, DDL e Historial |
 | `←` / `→` / `↑` / `↓` | Navegar celdas en el grid o tablas en el explorador |
 | `z` / `Ctrl+L` | Zoom en resultados / Ocultar panel Explorador |
-| `F3` / `R` / `/` | Gestor de conexiones / Recargar esquema / Filtrar tablas |
+| `F3` / `R` / `/` | Gestor de conexiones / Recargar esquema / Filtrar tablas o scripts |
+| `S` / `Ctrl+S` | Alternar panel Tablas ↔ Scripts `.sql` / Guardar consulta como `.sql` |
+| `n` / `r` / `d` | En Scripts `.sql`: nuevo archivo, renombrar o eliminar script |
 
 ### Datos, exportación y seguridad
 
@@ -87,6 +90,8 @@ Todo funciona también con el ratón (clic en tablas, pestañas y botón ejecuta
 `termi-db` se conecta directamente al motor elegido usando drivers nativos en Rust (`rusqlite`, `postgres` + `native-tls`, `mysql`). Antes de ejecutar cualquier sentencia, el guardia de solo lectura analiza el SQL (ignorando comentarios iniciales) para impedir escrituras accidentales cuando `SOLO LECTURA` está activo.
 
 - **Conexiones guardadas y preferencias**: `~/.config/termi-db/config.json`
+- **Historial persistente de consultas**: `~/.config/termi-db/history.json`
+- **Carpeta de scripts `.sql` por defecto**: `~/sql` (configurable con `--scripts`)
 
 ## Estructura del código
 

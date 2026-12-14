@@ -1,5 +1,5 @@
 use crate::app::{App, HitObj};
-use crate::tipos::{Modo, Paleta, PanelFoco, TabResultado, TipoObjeto};
+use crate::tipos::{Modo, Paleta, PanelFoco, TabResultado, TipoObjeto, VistaSidebar};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -30,6 +30,8 @@ pub fn dibujar(f: &mut Frame, app: &mut App) {
         Modo::ModalNuevaConexion => dibujar_modal_nueva_conexion(f, app, area, &p),
         Modo::ModalCelda => dibujar_modal_celda(f, app, area, &p),
         Modo::ModalExportar => dibujar_modal_exportar(f, app, area, &p),
+        Modo::ModalGuardarScript => dibujar_modal_guardar_script(f, app, area, &p),
+        Modo::ModalRenombrarScript => dibujar_modal_renombrar_script(f, app, area, &p),
         Modo::Ayuda => dibujar_modal_ayuda(f, area, &p),
         _ => {}
     }
@@ -173,10 +175,11 @@ fn dibujar_cuerpo(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
 fn dibujar_explorador(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
     app.area_sidebar = area;
     app.hits_objetos.clear();
+    app.hits_scripts.clear();
     let enf = app.foco == PanelFoco::Explorador || app.modo == Modo::FiltrarTablas;
 
     let bloque = Block::default()
-        .title(" Explorador [F3] ")
+        .title(" Explorador [S] ")
         .title_style(
             Style::default()
                 .fg(if enf { p.acento } else { p.tenue })
@@ -191,13 +194,59 @@ fn dibujar_explorador(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
 
     let partes = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Min(3)])
+        .constraints([
+            Constraint::Length(1), // Tabs Tablas / Scripts
+            Constraint::Length(1), // Filtro /
+            Constraint::Length(1), // Separador
+            Constraint::Min(3),    // Lista
+        ])
         .split(inner);
 
+    let t_act = app.vista_sidebar == VistaSidebar::Tablas;
+    let lbl_tablas = format!(" Tablas({}) ", app.objetos.len());
+    let lbl_scripts = format!(" Scripts({}) ", app.scripts.len());
+    let wt = lbl_tablas.width() as u16;
+    let ws = lbl_scripts.width() as u16;
+    app.hit_tab_tablas = Rect::new(partes[0].x + 1, partes[0].y, wt, 1);
+    app.hit_tab_scripts = Rect::new(partes[0].x + 2 + wt, partes[0].y, ws, 1);
+
+    let tab_line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(
+            lbl_tablas,
+            if t_act {
+                Style::default()
+                    .fg(p.acento_oscuro)
+                    .bg(p.acento)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(p.tenue).bg(p.panel)
+            },
+        ),
+        Span::raw(" "),
+        Span::styled(
+            lbl_scripts,
+            if !t_act {
+                Style::default()
+                    .fg(p.acento_oscuro)
+                    .bg(p.acento)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(p.tenue).bg(p.panel)
+            },
+        ),
+    ]);
+    f.render_widget(Paragraph::new(tab_line), partes[0]);
+
+    let fil_placeholder = if t_act {
+        " ⌕ Filtrar tablas (/)"
+    } else {
+        " ⌕ Filtrar scripts (/)"
+    };
     let fil_txt = if app.modo == Modo::FiltrarTablas {
         format!(" / {}▍", app.filtro_tablas)
     } else if app.filtro_tablas.is_empty() {
-        " ⌕ Filtrar tablas (/)".into()
+        fil_placeholder.into()
     } else {
         format!(" ⌕ {}", app.filtro_tablas)
     };
@@ -210,15 +259,20 @@ fn dibujar_explorador(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
                 p.tenue
             }),
         )),
-        partes[0],
+        partes[1],
     );
     f.render_widget(
         Paragraph::new(Span::styled(
-            "─".repeat(partes[1].width as usize),
+            "─".repeat(partes[2].width as usize),
             Style::default().fg(p.borde),
         )),
-        partes[1],
+        partes[2],
     );
+
+    if app.vista_sidebar == VistaSidebar::Scripts {
+        dibujar_lista_scripts(f, app, partes[3], p);
+        return;
+    }
 
     let vis: Vec<(usize, crate::tipos::ObjetoDb)> = app
         .objetos_filtrados()
@@ -226,9 +280,9 @@ fn dibujar_explorador(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
         .map(|(i, o)| (i, o.clone()))
         .collect();
 
-    let mut y = partes[2].y;
-    let max_y = partes[2].y + partes[2].height;
-    let w = partes[2].width as usize;
+    let mut y = partes[3].y;
+    let max_y = partes[3].y + partes[3].height;
+    let w = partes[3].width as usize;
 
     let mut sep_tablas = false;
     let mut sep_vistas = false;
@@ -244,7 +298,7 @@ fn dibujar_explorador(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
                     " TABLAS",
                     Style::default().fg(p.tenue).add_modifier(Modifier::BOLD),
                 )),
-                Rect::new(partes[2].x, y, partes[2].width, 1),
+                Rect::new(partes[3].x, y, partes[3].width, 1),
             );
             y += 1;
         } else if obj.tipo == TipoObjeto::Vista && !sep_vistas {
@@ -256,7 +310,7 @@ fn dibujar_explorador(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
                         " VISTAS",
                         Style::default().fg(p.tenue).add_modifier(Modifier::BOLD),
                     )),
-                    Rect::new(partes[2].x, y, partes[2].width, 1),
+                    Rect::new(partes[3].x, y, partes[3].width, 1),
                 );
                 y += 1;
             }
@@ -271,7 +325,7 @@ fn dibujar_explorador(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
             .map(|t| t.nombre == obj.nombre)
             .unwrap_or(false);
         let bg = if sel { p.sel } else { p.sidebar };
-        let rect = Rect::new(partes[2].x, y, partes[2].width, 1);
+        let rect = Rect::new(partes[3].x, y, partes[3].width, 1);
         app.hits_objetos.push(HitObj { rect, idx: pos });
 
         let ico = if obj.tipo == TipoObjeto::Vista { "◈" } else { "▤" };
@@ -305,15 +359,155 @@ fn dibujar_explorador(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
     }
 }
 
+fn dibujar_lista_scripts(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
+    let vis: Vec<(usize, crate::tipos::ScriptSql)> = app
+        .scripts_filtrados()
+        .into_iter()
+        .map(|(i, s)| (i, s.clone()))
+        .collect();
+
+    if vis.is_empty() {
+        let dir_lbl = app.scripts_dir.to_string_lossy().to_string();
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  Sin scripts .sql aún.",
+                    Style::default().fg(p.tenue),
+                )),
+                Line::from(Span::styled(
+                    "  [n] Crear script nuevo",
+                    Style::default().fg(p.acento),
+                )),
+                Line::from(Span::styled(
+                    "  [^S] Guardar SQL actual",
+                    Style::default().fg(p.acento),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("  {}", recortar(&dir_lbl, area.width.saturating_sub(3) as usize)),
+                    Style::default().fg(p.borde),
+                )),
+            ]),
+            area,
+        );
+        return;
+    }
+
+    enum FilaSc {
+        Vacio,
+        Carpeta(String),
+        Item(usize),
+    }
+    let mut filas = Vec::new();
+    let mut carp_act = String::new();
+    let mut fila_sel = 0usize;
+    for (pos, (_, sc)) in vis.iter().enumerate() {
+        if sc.carpeta != carp_act {
+            if !carp_act.is_empty() {
+                filas.push(FilaSc::Vacio);
+            }
+            carp_act = sc.carpeta.clone();
+            filas.push(FilaSc::Carpeta(carp_act.clone()));
+        }
+        if pos == app.sel_script {
+            fila_sel = filas.len();
+        }
+        filas.push(FilaSc::Item(pos));
+    }
+
+    let alto = area.height.saturating_sub(1) as usize;
+    let offset = if fila_sel + 2 > alto && alto > 0 {
+        (fila_sel + 2 - alto).min(filas.len().saturating_sub(alto))
+    } else {
+        0
+    };
+
+    let mut y = area.y;
+    let max_y = area.y + area.height.saturating_sub(1);
+    let w = area.width as usize;
+
+    for fila in filas.into_iter().skip(offset).take(alto) {
+        if y >= max_y {
+            break;
+        }
+        match fila {
+            FilaSc::Vacio => {}
+            FilaSc::Carpeta(c) => {
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        format!(" ▾ {}", recortar(&c, w.saturating_sub(4))),
+                        Style::default().fg(p.tenue).add_modifier(Modifier::BOLD),
+                    )),
+                    Rect::new(area.x, y, area.width, 1),
+                );
+            }
+            FilaSc::Item(pos) => {
+                let sc = &vis[pos].1;
+                let sel = pos == app.sel_script;
+                let activo = app.script_activo.as_ref() == Some(&sc.ruta);
+                let bg = if sel { p.sel } else { p.sidebar };
+                let rect = Rect::new(area.x, y, area.width, 1);
+                app.hits_scripts.push(HitObj { rect, idx: pos });
+
+                let nom = recortar(&sc.nombre, w.saturating_sub(5));
+                let pad = w.saturating_sub(4 + nom.width());
+                f.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(
+                            if activo { "▌" } else { " " },
+                            Style::default().fg(p.acento).bg(bg),
+                        ),
+                        Span::styled(" ❖ ", Style::default().fg(p.aviso).bg(bg)),
+                        Span::styled(
+                            nom,
+                            Style::default()
+                                .fg(if sel || activo { p.texto } else { p.tenue })
+                                .bg(bg)
+                                .add_modifier(if sel || activo {
+                                    Modifier::BOLD
+                                } else {
+                                    Modifier::empty()
+                                }),
+                        ),
+                        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+                    ])),
+                    rect,
+                );
+            }
+        }
+        y += 1;
+    }
+
+    // Pie de ayuda rápido en Scripts
+    if area.height >= 2 {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                " [n] Nuevo [r] Ren [d] Del",
+                Style::default().fg(p.borde),
+            )),
+            Rect::new(area.x, area.y + area.height - 1, area.width, 1),
+        );
+    }
+}
+
 fn dibujar_editor_sql(f: &mut Frame, app: &mut App, area: Rect, p: &Paleta) {
     app.area_sql = area;
     let editando = app.modo == Modo::EditarSql;
     let enf = app.foco == PanelFoco::EditorSql || editando;
 
+    let nombre_sc = app.nombre_script_activo();
+    let mod_ind = if app.sql_modificado { " ●" } else { "" };
     let titulo = if editando {
-        " Editor SQL · F5/^Enter Ejecutar · ^E $EDITOR · Esc Salir "
+        match nombre_sc {
+            Some(n) => format!(" Editor SQL · {n}{mod_ind} · ^S Guardar · F5 Ejecutar · Esc Salir "),
+            None => format!(" Editor SQL{mod_ind} · ^S Guardar .sql · F5 Ejecutar · Esc Salir "),
+        }
     } else {
-        " Consulta SQL · [i] Editar · [F5] Ejecutar · [e] $EDITOR "
+        match nombre_sc {
+            Some(n) => format!(" SQL · {n}{mod_ind} · [i] Editar · [^S] Guardar · [F5] Ejecutar "),
+            None => " Consulta SQL · [i] Editar · [^S] Guardar .sql · [F5] Ejecutar · [e] $EDITOR ".into(),
+        }
     };
 
     let bloque = Block::default()
@@ -762,17 +956,17 @@ fn dibujar_historial(f: &mut Frame, app: &App, area: Rect, p: &Paleta) {
 fn dibujar_barra_inferior(f: &mut Frame, app: &App, area: Rect, p: &Paleta) {
     let st = Style::default().bg(p.sidebar).fg(p.tenue);
     let items: &[(&str, &str)] = match app.modo {
-        Modo::EditarSql => &[("F5/^⏎", "Ejecutar"), ("^E", "$EDITOR"), ("^U", "Limpiar"), ("Esc", "Salir editor")],
+        Modo::EditarSql => &[("F5/^⏎", "Ejecutar"), ("^S", "Guardar .sql"), ("^E", "$EDITOR"), ("^U", "Limpiar"), ("Esc", "Salir editor")],
         Modo::FiltrarTablas => &[("⏎", "Aceptar"), ("Esc", "Limpiar")],
         _ => &[
             ("F5", "Ejecutar"),
+            ("S", "Scripts"),
+            ("^S", "Guardar"),
             ("i/e", "SQL"),
             ("1-4", "Vistas"),
-            ("o", "Ordenar"),
-            ("⏎", "Celda"),
-            ("x", "Exportar"),
+            ("x", "Export"),
             ("z", "Zoom"),
-            ("^R", "Lectura"),
+            ("^R", "Lect."),
             ("F3", "Conex."),
             ("F2", "Tema"),
             ("?", "Ayuda"),
@@ -956,8 +1150,99 @@ fn dibujar_modal_exportar(f: &mut Frame, app: &App, area: Rect, p: &Paleta) {
     f.render_widget(Paragraph::new(lineas), inner);
 }
 
+fn dibujar_modal_guardar_script(f: &mut Frame, app: &App, area: Rect, p: &Paleta) {
+    let r = centrar_rect(area, 68.min(area.width.saturating_sub(4)), 11);
+    f.render_widget(Clear, r);
+    let tit = if app.modal_es_nuevo {
+        " Nuevo script .sql "
+    } else {
+        " Guardar consulta como .sql "
+    };
+    let bloque = Block::default()
+        .title(tit)
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(p.acento))
+        .style(Style::default().bg(p.panel).fg(p.texto));
+    let inner = bloque.inner(r);
+    f.render_widget(bloque, r);
+
+    let zonas = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(5), Constraint::Length(1), Constraint::Length(1)])
+        .split(inner);
+
+    let c0 = if app.modal_script_campo == 0 { "▍" } else { "" };
+    let c1 = if app.modal_script_campo == 1 { "▍" } else { "" };
+    let lineas = vec![
+        Line::from(Span::styled("  Nombre del archivo (.sql):", Style::default().fg(p.tenue))),
+        Line::from(Span::styled(
+            format!("  {}{c0}", app.modal_script_nombre),
+            Style::default()
+                .fg(if app.modal_script_campo == 0 { p.acento } else { p.texto })
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  Carpeta / Proyecto (dentro de {}):", app.scripts_dir.display()),
+            Style::default().fg(p.tenue),
+        )),
+        Line::from(Span::styled(
+            format!("  {}{c1}", app.modal_script_carpeta),
+            Style::default()
+                .fg(if app.modal_script_campo == 1 { p.acento } else { p.texto })
+                .add_modifier(Modifier::BOLD),
+        )),
+    ];
+    f.render_widget(Paragraph::new(lineas), zonas[0]);
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "─".repeat(zonas[1].width as usize),
+            Style::default().fg(p.borde),
+        )),
+        zonas[1],
+    );
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "  [Tab] Campo · [^U] Limpiar · [⏎] Guardar · [Esc] Cancelar",
+            Style::default().fg(p.tenue),
+        )),
+        zonas[2],
+    );
+}
+
+fn dibujar_modal_renombrar_script(f: &mut Frame, app: &App, area: Rect, p: &Paleta) {
+    let r = centrar_rect(area, 62.min(area.width.saturating_sub(4)), 7);
+    f.render_widget(Clear, r);
+    let bloque = Block::default()
+        .title(" Renombrar script .sql ")
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(p.acento))
+        .style(Style::default().bg(p.panel).fg(p.texto));
+    let inner = bloque.inner(r);
+    f.render_widget(bloque, r);
+
+    let lineas = vec![
+        Line::from(Span::styled("  Nuevo nombre (.sql):", Style::default().fg(p.tenue))),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {}▍", app.modal_script_nombre),
+            Style::default().fg(p.texto).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  [⏎] Confirmar   ·   [Esc] Cancelar",
+            Style::default().fg(p.tenue),
+        )),
+    ];
+    f.render_widget(Paragraph::new(lineas), inner);
+}
+
 fn dibujar_modal_ayuda(f: &mut Frame, area: Rect, p: &Paleta) {
-    let r = centrar_rect(area, 82.min(area.width.saturating_sub(4)), 19);
+    let r = centrar_rect(area, 82.min(area.width.saturating_sub(4)), 21);
     f.render_widget(Clear, r);
     let bloque = Block::default()
         .title(" Atajos de termi-db ")
@@ -971,7 +1256,9 @@ fn dibujar_modal_ayuda(f: &mut Frame, area: Rect, p: &Paleta) {
 
     let atajos = [
         ("F5 / Ctrl+Enter", "Ejecutar la consulta SQL actual"),
-        ("i / e", "Editar SQL integrado / Abrir consulta en $EDITOR"),
+        ("S  |  Ctrl+S", "Alternar Tablas / Scripts .sql  |  Guardar script .sql"),
+        ("n / r / d (Scripts)", "Nuevo script .sql / Renombrar / Enviar a Papelera"),
+        ("i / e", "Editar SQL integrado / Abrir archivo .sql en $EDITOR"),
         ("Tab / Shift+Tab", "Alternar foco entre Explorador, SQL y Resultados"),
         ("1 / 2 / 3 / 4", "Pestañas: Datos, Estructura, DDL e Historial"),
         ("← / → / ↑ / ↓", "Navegar celdas en el grid de datos o tablas"),

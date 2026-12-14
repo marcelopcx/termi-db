@@ -230,13 +230,27 @@ pub struct ResultadoSql {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistroQuery {
     pub hora: String,
     pub sql: String,
     pub duracion_ms: u64,
     pub filas: usize,
     pub ok: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScriptSql {
+    pub nombre: String,
+    pub carpeta: String,
+    pub ruta: PathBuf,
+    pub contenido: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VistaSidebar {
+    Tablas,
+    Scripts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,12 +277,24 @@ pub enum Modo {
     ModalNuevaConexion,
     ModalCelda,
     ModalExportar,
+    ModalGuardarScript,
+    ModalRenombrarScript,
     Ayuda,
 }
 
 pub fn config_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join(".config").join("termi-db")
+}
+
+pub fn scripts_dir_defecto() -> PathBuf {
+    if let Ok(d) = std::env::var("TERMI_DB_SCRIPTS_DIR") {
+        if !d.trim().is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("sql")
 }
 
 pub fn hora_actual() -> String {

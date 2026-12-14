@@ -1,15 +1,17 @@
-use crate::estado::{copiar_al_portapapeles, ConfigApp};
+use crate::estado::{cargar_historial, copiar_al_portapapeles, guardar_historial, ConfigApp};
 use crate::motor::{
     conectar, crear_demo_sqlite, ejecutar_sql, listar_objetos, obtener_estructura,
     query_select_tabla, SesionDb,
 };
+use crate::scripts::{cargar_scripts, eliminar_script_papelera, guardar_script, renombrar_script};
 use crate::tipos::{
     hora_actual, ColumnaEsquema, ConexionCfg, Modo, MotorDb, ObjetoDb, PanelFoco, RegistroQuery,
-    ResultadoSql, TabResultado,
+    ResultadoSql, ScriptSql, TabResultado, VistaSidebar,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -33,6 +35,18 @@ pub struct App {
     pub tabla_cargada: Option<ObjetoDb>,
     pub pagina: usize,
     pub tam_pagina: usize,
+
+    // Explorador de scripts .sql
+    pub scripts_dir: PathBuf,
+    pub vista_sidebar: VistaSidebar,
+    pub scripts: Vec<ScriptSql>,
+    pub sel_script: usize,
+    pub script_activo: Option<PathBuf>,
+    pub sql_modificado: bool,
+    pub modal_script_nombre: String,
+    pub modal_script_carpeta: String,
+    pub modal_script_campo: usize,
+    pub modal_es_nuevo: bool,
 
     pub foco: PanelFoco,
     pub tab_res: TabResultado,
@@ -71,7 +85,10 @@ pub struct App {
     pub area_sidebar: Rect,
     pub area_sql: Rect,
     pub area_res: Rect,
+    pub hit_tab_tablas: Rect,
+    pub hit_tab_scripts: Rect,
     pub hits_objetos: Vec<HitObj>,
+    pub hits_scripts: Vec<HitObj>,
     pub hits_tabs: Vec<(Rect, TabResultado)>,
     pub hit_ejecutar: Rect,
 
@@ -82,10 +99,18 @@ impl App {
     pub fn nuevo(
         conexion_cli: Option<ConexionCfg>,
         solo_lectura_cli: Option<bool>,
+        scripts_dir: PathBuf,
+        script_inicial: Option<PathBuf>,
         es_demo: bool,
     ) -> Self {
         let config = ConfigApp::cargar();
         let solo_lectura = solo_lectura_cli.unwrap_or(config.solo_lectura_defecto);
+        let historial = if es_demo { Vec::new() } else { cargar_historial() };
+        let scripts = if es_demo {
+            scripts_demo()
+        } else {
+            cargar_scripts(&scripts_dir)
+        };
 
         let mut app = Self {
             config,
@@ -101,18 +126,28 @@ impl App {
             tabla_cargada: None,
             pagina: 0,
             tam_pagina: 100,
+            scripts_dir,
+            vista_sidebar: VistaSidebar::Tablas,
+            scripts,
+            sel_script: 0,
+            script_activo: None,
+            sql_modificado: false,
+            modal_script_nombre: String::new(),
+            modal_script_carpeta: String::new(),
+            modal_script_campo: 0,
+            modal_es_nuevo: false,
             foco: PanelFoco::Resultados,
             tab_res: TabResultado::Datos,
             modo: Modo::Normal,
             zoom_resultados: false,
-            sql_lineas: vec!["-- Selecciona una tabla o escribe SQL y pulsa F5 / Ctrl+Enter".into()],
+            sql_lineas: vec!["-- Selecciona una tabla, abre un script .sql [S] o escribe SQL y pulsa F5".into()],
             sql_linea: 0,
             sql_col: 0,
             sql_scroll: 0,
             resultado: None,
             estructura: Vec::new(),
             ddl_actual: String::new(),
-            historial: Vec::new(),
+            historial,
             grid_fila: 0,
             grid_col: 0,
             grid_scroll_y: 0,
@@ -128,7 +163,10 @@ impl App {
             area_sidebar: Rect::default(),
             area_sql: Rect::default(),
             area_res: Rect::default(),
+            hit_tab_tablas: Rect::default(),
+            hit_tab_scripts: Rect::default(),
             hits_objetos: Vec::new(),
+            hits_scripts: Vec::new(),
             hits_tabs: Vec::new(),
             hit_ejecutar: Rect::default(),
             toast: None,
@@ -146,16 +184,29 @@ impl App {
                 app.sesion = Some(ses);
                 app.refrescar_esquema();
                 app.cargar_objeto_seleccionado();
-                let sql_inicial = "SELECT u.nombre, u.plan, u.pais,\n       COUNT(p.id) AS pedidos,\n       ROUND(COALESCE(SUM(p.total), 0), 2) AS gasto_total\nFROM usuarios u\nLEFT JOIN pedidos p ON p.usuario_id = u.id\nGROUP BY u.id\nORDER BY gasto_total DESC;";
-                app.set_sql(sql_inicial);
-                app.ejecutar_sql_actual();
+                if let Some(first) = app.scripts.first().cloned() {
+                    app.set_sql(&first.contenido);
+                    app.script_activo = Some(first.ruta);
+                    app.sql_modificado = false;
+                    app.ejecutar_sql_actual();
+                }
             }
-        } else if let Some(cfg) = conexion_cli {
-            app.conectar_a(cfg);
-        } else if let Some(cfg) = app.config.conexiones.get(app.config.conexion_activa).cloned() {
-            app.conectar_a(cfg);
         } else {
-            app.modo = Modo::ModalConexiones;
+            if let Some(cfg) = conexion_cli {
+                app.conectar_a(cfg);
+            } else if let Some(cfg) = app.config.conexiones.get(app.config.conexion_activa).cloned() {
+                app.conectar_a(cfg);
+            } else {
+                app.modo = Modo::ModalConexiones;
+            }
+            if let Some(ruta_sql) = script_inicial {
+                if let Ok(txt) = fs::read_to_string(&ruta_sql) {
+                    app.set_sql(&txt);
+                    app.script_activo = Some(ruta_sql);
+                    app.sql_modificado = false;
+                    app.vista_sidebar = VistaSidebar::Scripts;
+                }
+            }
         }
         app
     }
@@ -236,6 +287,101 @@ impl App {
             .collect()
     }
 
+    pub fn scripts_filtrados(&self) -> Vec<(usize, &ScriptSql)> {
+        let q = self.filtro_tablas.trim().to_lowercase();
+        self.scripts
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                q.is_empty()
+                    || s.nombre.to_lowercase().contains(&q)
+                    || s.carpeta.to_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    pub fn recargar_scripts(&mut self) {
+        if self.es_demo {
+            return;
+        }
+        self.scripts = cargar_scripts(&self.scripts_dir);
+        if self.sel_script >= self.scripts.len() && !self.scripts.is_empty() {
+            self.sel_script = self.scripts.len() - 1;
+        }
+    }
+
+    pub fn cargar_script_seleccionado(&mut self) {
+        let script = {
+            let vis = self.scripts_filtrados();
+            vis.get(self.sel_script).map(|(_, s)| (*s).clone())
+        };
+        let Some(s) = script else {
+            return;
+        };
+        let contenido = if !self.es_demo {
+            fs::read_to_string(&s.ruta).unwrap_or(s.contenido.clone())
+        } else {
+            s.contenido.clone()
+        };
+        self.set_sql(&contenido);
+        self.script_activo = Some(s.ruta);
+        self.sql_modificado = false;
+        self.toast(format!("Cargado {} · pulsa F5 para ejecutar", s.nombre));
+    }
+
+    pub fn guardar_script_actual(&mut self) {
+        if let Some(ruta) = self.script_activo.clone() {
+            let sql = self.sql_texto();
+            if self.es_demo {
+                if let Some(s) = self.scripts.iter_mut().find(|x| x.ruta == ruta) {
+                    s.contenido = sql;
+                }
+                self.sql_modificado = false;
+                self.toast("Script guardado (demo) ✔");
+                return;
+            }
+            match fs::write(&ruta, &sql) {
+                Ok(()) => {
+                    self.sql_modificado = false;
+                    self.recargar_scripts();
+                    let nom = ruta
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "script.sql".into());
+                    self.toast(format!("Guardado: {nom} ✔"));
+                }
+                Err(e) => self.toast(format!("Error guardando script: {e}")),
+            }
+        } else {
+            self.abrir_modal_guardar_script(false);
+        }
+    }
+
+    pub fn abrir_modal_guardar_script(&mut self, nuevo_vacio: bool) {
+        self.modal_es_nuevo = nuevo_vacio;
+        self.modal_script_nombre = if nuevo_vacio {
+            String::new()
+        } else {
+            self.tabla_cargada
+                .as_ref()
+                .map(|t| format!("consulta_{}.sql", t.nombre))
+                .unwrap_or_else(|| "consulta.sql".into())
+        };
+        self.modal_script_carpeta = self
+            .conexion_actual
+            .as_ref()
+            .map(|c| c.nombre.clone())
+            .unwrap_or_else(|| "General".into());
+        self.modal_script_campo = 0;
+        self.modo = Modo::ModalGuardarScript;
+    }
+
+    pub fn nombre_script_activo(&self) -> Option<String> {
+        self.script_activo.as_ref().and_then(|r| {
+            r.file_name().map(|n| n.to_string_lossy().to_string())
+        })
+    }
+
     pub fn cargar_objeto_seleccionado(&mut self) {
         let obj = {
             let vis = self.objetos_filtrados();
@@ -260,6 +406,8 @@ impl App {
         self.tabla_cargada = Some(obj.clone());
         let sql = query_select_tabla(motor, &obj, self.pagina, self.tam_pagina);
         self.set_sql(&sql);
+        self.script_activo = None;
+        self.sql_modificado = false;
         self.ejecutar_sql_actual();
     }
 
@@ -287,6 +435,9 @@ impl App {
             },
         );
         self.historial.truncate(50);
+        if !self.es_demo {
+            guardar_historial(&self.historial);
+        }
 
         if let Some(err) = &res.error {
             self.toast(err.clone());
@@ -314,6 +465,10 @@ impl App {
             self.ejecutar_sql_actual();
             return;
         }
+        if ctrl && key.code == KeyCode::Char('s') && matches!(self.modo, Modo::Normal | Modo::EditarSql) {
+            self.guardar_script_actual();
+            return;
+        }
 
         match self.modo {
             Modo::Normal => self.tecla_normal(key),
@@ -330,6 +485,8 @@ impl App {
                 }
             }
             Modo::ModalExportar => self.tecla_modal_exportar(key),
+            Modo::ModalGuardarScript => self.tecla_modal_guardar_script(key),
+            Modo::ModalRenombrarScript => self.tecla_modal_renombrar_script(key),
             Modo::Ayuda => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::Char('q')) {
                     self.modo = Modo::Normal;
@@ -433,7 +590,54 @@ impl App {
             }
             KeyCode::Char('R') => {
                 self.refrescar_esquema();
-                self.toast("Esquema actualizado");
+                self.recargar_scripts();
+                self.toast("Esquema y scripts actualizados");
+            }
+            KeyCode::Char('S') => {
+                self.vista_sidebar = match self.vista_sidebar {
+                    VistaSidebar::Tablas => VistaSidebar::Scripts,
+                    VistaSidebar::Scripts => VistaSidebar::Tablas,
+                };
+                self.foco = PanelFoco::Explorador;
+                if self.vista_sidebar == VistaSidebar::Scripts {
+                    self.recargar_scripts();
+                }
+            }
+            KeyCode::Char('n') if self.foco == PanelFoco::Explorador && self.vista_sidebar == VistaSidebar::Scripts => {
+                self.abrir_modal_guardar_script(true);
+            }
+            KeyCode::Char('r') if self.foco == PanelFoco::Explorador && self.vista_sidebar == VistaSidebar::Scripts => {
+                let nom = self
+                    .scripts_filtrados()
+                    .get(self.sel_script)
+                    .map(|(_, s)| s.nombre.clone());
+                if let Some(n) = nom {
+                    self.modal_script_nombre = n;
+                    self.modo = Modo::ModalRenombrarScript;
+                }
+            }
+            KeyCode::Char('d') if self.foco == PanelFoco::Explorador && self.vista_sidebar == VistaSidebar::Scripts => {
+                let sel = self
+                    .scripts_filtrados()
+                    .get(self.sel_script)
+                    .map(|(_, s)| (*s).clone());
+                if let Some(s) = sel {
+                    if self.es_demo {
+                        self.scripts.retain(|x| x.ruta != s.ruta);
+                        self.toast(format!("Eliminado (demo): {}", s.nombre));
+                    } else {
+                        match eliminar_script_papelera(&s.ruta) {
+                            Ok(()) => {
+                                if self.script_activo.as_ref() == Some(&s.ruta) {
+                                    self.script_activo = None;
+                                }
+                                self.recargar_scripts();
+                                self.toast(format!("Enviado a Papelera: {}", s.nombre));
+                            }
+                            Err(e) => self.toast(format!("Error eliminando: {e}")),
+                        }
+                    }
+                }
             }
             KeyCode::Char('y') => self.copiar_celda_actual(),
             KeyCode::Char('o') if self.foco == PanelFoco::Resultados && self.tab_res == TabResultado::Datos => {
@@ -464,20 +668,36 @@ impl App {
                 self.cargar_objeto_seleccionado();
             }
             KeyCode::Enter => match self.foco {
-                PanelFoco::Explorador => {
-                    self.pagina = 0;
-                    self.cargar_objeto_seleccionado();
-                    self.tab_res = TabResultado::Datos;
-                    self.foco = PanelFoco::Resultados;
-                }
-                PanelFoco::EditorSql => self.modo = Modo::EditarSql,
-                PanelFoco::Resultados => {
-                    if self.tab_res == TabResultado::Datos
-                        && self.resultado.as_ref().map(|r| !r.filas.is_empty()).unwrap_or(false)
-                    {
-                        self.modo = Modo::ModalCelda;
+                PanelFoco::Explorador => match self.vista_sidebar {
+                    VistaSidebar::Tablas => {
+                        self.pagina = 0;
+                        self.cargar_objeto_seleccionado();
+                        self.tab_res = TabResultado::Datos;
+                        self.foco = PanelFoco::Resultados;
                     }
-                }
+                    VistaSidebar::Scripts => {
+                        self.cargar_script_seleccionado();
+                        self.foco = PanelFoco::EditorSql;
+                    }
+                },
+                PanelFoco::EditorSql => self.modo = Modo::EditarSql,
+                PanelFoco::Resultados => match self.tab_res {
+                    TabResultado::Datos => {
+                        if self.resultado.as_ref().map(|r| !r.filas.is_empty()).unwrap_or(false) {
+                            self.modo = Modo::ModalCelda;
+                        }
+                    }
+                    TabResultado::Historial => {
+                        if let Some(h) = self.historial.get(self.grid_fila).cloned() {
+                            self.set_sql(&h.sql);
+                            self.script_activo = None;
+                            self.sql_modificado = false;
+                            self.foco = PanelFoco::EditorSql;
+                            self.toast("Consulta cargada desde el historial · pulsa F5");
+                        }
+                    }
+                    _ => {}
+                },
             },
             KeyCode::Down | KeyCode::Char('j') => self.mover_abajo(1),
             KeyCode::Up | KeyCode::Char('k') => self.mover_arriba(1),
@@ -498,12 +718,20 @@ impl App {
 
     fn mover_abajo(&mut self, n: usize) {
         match self.foco {
-            PanelFoco::Explorador => {
-                let len = self.objetos_filtrados().len();
-                if len > 0 {
-                    self.sel_objeto = (self.sel_objeto + n).min(len - 1);
+            PanelFoco::Explorador => match self.vista_sidebar {
+                VistaSidebar::Tablas => {
+                    let len = self.objetos_filtrados().len();
+                    if len > 0 {
+                        self.sel_objeto = (self.sel_objeto + n).min(len - 1);
+                    }
                 }
-            }
+                VistaSidebar::Scripts => {
+                    let len = self.scripts_filtrados().len();
+                    if len > 0 {
+                        self.sel_script = (self.sel_script + n).min(len - 1);
+                    }
+                }
+            },
             PanelFoco::EditorSql => {
                 self.sql_scroll = self.sql_scroll.saturating_add(n);
             }
@@ -523,9 +751,10 @@ impl App {
 
     fn mover_arriba(&mut self, n: usize) {
         match self.foco {
-            PanelFoco::Explorador => {
-                self.sel_objeto = self.sel_objeto.saturating_sub(n);
-            }
+            PanelFoco::Explorador => match self.vista_sidebar {
+                VistaSidebar::Tablas => self.sel_objeto = self.sel_objeto.saturating_sub(n),
+                VistaSidebar::Scripts => self.sel_script = self.sel_script.saturating_sub(n),
+            },
             PanelFoco::EditorSql => {
                 self.sql_scroll = self.sql_scroll.saturating_sub(n);
             }
@@ -632,6 +861,7 @@ impl App {
                 self.sql_linea += 1;
                 self.sql_lineas.insert(self.sql_linea, der);
                 self.sql_col = 0;
+                self.sql_modificado = true;
             }
             KeyCode::Backspace => {
                 if self.sql_col > 0 {
@@ -641,12 +871,14 @@ impl App {
                         chars.remove(col - 1);
                         self.sql_lineas[self.sql_linea] = chars.into_iter().collect();
                         self.sql_col = col - 1;
+                        self.sql_modificado = true;
                     }
                 } else if self.sql_linea > 0 {
                     let resto = self.sql_lineas.remove(self.sql_linea);
                     self.sql_linea -= 1;
                     self.sql_col = self.sql_lineas[self.sql_linea].chars().count();
                     self.sql_lineas[self.sql_linea].push_str(&resto);
+                    self.sql_modificado = true;
                 }
             }
             KeyCode::Up => {
@@ -682,6 +914,7 @@ impl App {
                 chars.insert(col, c);
                 self.sql_lineas[self.sql_linea] = chars.into_iter().collect();
                 self.sql_col = col + 1;
+                self.sql_modificado = true;
             }
             _ => {}
         }
@@ -879,6 +1112,124 @@ impl App {
         Ok(res.filas.len())
     }
 
+    fn tecla_modal_guardar_script(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
+            if self.modal_script_campo == 0 {
+                self.modal_script_nombre.clear();
+            } else {
+                self.modal_script_carpeta.clear();
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => self.modo = Modo::Normal,
+            KeyCode::Tab | KeyCode::Down | KeyCode::Up => {
+                self.modal_script_campo = 1 - self.modal_script_campo;
+            }
+            KeyCode::Enter => {
+                let nom = self.modal_script_nombre.trim().to_string();
+                let carp = self.modal_script_carpeta.trim().to_string();
+                if !nom.is_empty() {
+                    let contenido = if self.modal_es_nuevo {
+                        format!("-- {}\nSELECT 1;\n", nom)
+                    } else {
+                        self.sql_texto()
+                    };
+                    if self.es_demo {
+                        let nom_f = if nom.ends_with(".sql") { nom } else { format!("{nom}.sql") };
+                        let ruta = PathBuf::from(format!("~/sql/{carp}/{nom_f}"));
+                        self.scripts.push(ScriptSql {
+                            nombre: nom_f.clone(),
+                            carpeta: if carp.is_empty() { "General".into() } else { carp },
+                            ruta: ruta.clone(),
+                            contenido: contenido.clone(),
+                        });
+                        if self.modal_es_nuevo {
+                            self.set_sql(&contenido);
+                        }
+                        self.script_activo = Some(ruta);
+                        self.sql_modificado = false;
+                        self.vista_sidebar = VistaSidebar::Scripts;
+                        self.toast(format!("Guardado (demo): {nom_f} ✔"));
+                    } else {
+                        match guardar_script(&self.scripts_dir, &carp, &nom, &contenido) {
+                            Ok(sc) => {
+                                if self.modal_es_nuevo {
+                                    self.set_sql(&sc.contenido);
+                                }
+                                self.script_activo = Some(sc.ruta.clone());
+                                self.sql_modificado = false;
+                                self.recargar_scripts();
+                                self.vista_sidebar = VistaSidebar::Scripts;
+                                self.toast(format!("Script guardado: {} ✔", sc.nombre));
+                            }
+                            Err(e) => self.toast(format!("Error: {e}")),
+                        }
+                    }
+                }
+                self.modo = if self.modal_es_nuevo {
+                    self.foco = PanelFoco::EditorSql;
+                    Modo::EditarSql
+                } else {
+                    Modo::Normal
+                };
+            }
+            KeyCode::Backspace => {
+                if self.modal_script_campo == 0 {
+                    self.modal_script_nombre.pop();
+                } else {
+                    self.modal_script_carpeta.pop();
+                }
+            }
+            KeyCode::Char(c) => {
+                if self.modal_script_campo == 0 {
+                    self.modal_script_nombre.push(c);
+                } else {
+                    self.modal_script_carpeta.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn tecla_modal_renombrar_script(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.modo = Modo::Normal,
+            KeyCode::Enter => {
+                let nuevo = self.modal_script_nombre.trim().to_string();
+                let sel = self
+                    .scripts_filtrados()
+                    .get(self.sel_script)
+                    .map(|(_, s)| (*s).clone());
+                if let (Some(sc), false) = (sel, nuevo.is_empty()) {
+                    if self.es_demo {
+                        if let Some(x) = self.scripts.iter_mut().find(|s| s.ruta == sc.ruta) {
+                            x.nombre = if nuevo.ends_with(".sql") { nuevo } else { format!("{nuevo}.sql") };
+                        }
+                        self.toast("Script renombrado (demo)");
+                    } else {
+                        match renombrar_script(&sc, &nuevo) {
+                            Ok(nueva_ruta) => {
+                                if self.script_activo.as_ref() == Some(&sc.ruta) {
+                                    self.script_activo = Some(nueva_ruta);
+                                }
+                                self.recargar_scripts();
+                                self.toast("Script renombrado ✔");
+                            }
+                            Err(e) => self.toast(format!("Error renombrando: {e}")),
+                        }
+                    }
+                }
+                self.modo = Modo::Normal;
+            }
+            KeyCode::Backspace => {
+                self.modal_script_nombre.pop();
+            }
+            KeyCode::Char(c) => self.modal_script_nombre.push(c),
+            _ => {}
+        }
+    }
+
     pub fn manejar_raton(&mut self, ev: MouseEvent) {
         if self.modo != Modo::Normal {
             return;
@@ -889,6 +1240,25 @@ impl App {
                 if contiene(self.hit_ejecutar, x, y) {
                     self.ejecutar_sql_actual();
                     return;
+                }
+                if contiene(self.hit_tab_tablas, x, y) {
+                    self.vista_sidebar = VistaSidebar::Tablas;
+                    self.foco = PanelFoco::Explorador;
+                    return;
+                }
+                if contiene(self.hit_tab_scripts, x, y) {
+                    self.vista_sidebar = VistaSidebar::Scripts;
+                    self.foco = PanelFoco::Explorador;
+                    self.recargar_scripts();
+                    return;
+                }
+                for h in &self.hits_scripts {
+                    if contiene(h.rect, x, y) {
+                        self.foco = PanelFoco::Explorador;
+                        self.sel_script = h.idx;
+                        self.cargar_script_seleccionado();
+                        return;
+                    }
                 }
                 for h in &self.hits_objetos {
                     if contiene(h.rect, x, y) {
@@ -951,4 +1321,27 @@ fn escapar_csv(s: &str) -> String {
 
 fn contiene(r: Rect, x: u16, y: u16) -> bool {
     r.width > 0 && r.height > 0 && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
+fn scripts_demo() -> Vec<ScriptSql> {
+    vec![
+        ScriptSql {
+            nombre: "top_clientes.sql".into(),
+            carpeta: "Reportes".into(),
+            ruta: PathBuf::from("~/sql/Reportes/top_clientes.sql"),
+            contenido: "SELECT u.nombre, u.plan, u.pais,\n       COUNT(p.id) AS pedidos,\n       ROUND(COALESCE(SUM(p.total), 0), 2) AS gasto_total\nFROM usuarios u\nLEFT JOIN pedidos p ON p.usuario_id = u.id\nGROUP BY u.id\nORDER BY gasto_total DESC;".into(),
+        },
+        ScriptSql {
+            nombre: "pedidos_pendientes.sql".into(),
+            carpeta: "Reportes".into(),
+            ruta: PathBuf::from("~/sql/Reportes/pedidos_pendientes.sql"),
+            contenido: "SELECT p.id, u.nombre AS cliente, p.total, p.items, p.creado_en\nFROM pedidos p\nJOIN usuarios u ON u.id = p.usuario_id\nWHERE p.estado = 'pendiente'\nORDER BY p.creado_en DESC;".into(),
+        },
+        ScriptSql {
+            nombre: "inventario_bajo.sql".into(),
+            carpeta: "Operaciones".into(),
+            ruta: PathBuf::from("~/sql/Operaciones/inventario_bajo.sql"),
+            contenido: "SELECT sku, nombre, categoria, precio, stock\nFROM productos\nWHERE stock < 25\nORDER BY stock ASC;".into(),
+        },
+    ]
 }

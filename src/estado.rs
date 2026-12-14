@@ -1,8 +1,25 @@
-use crate::tipos::{config_dir, ConexionCfg, Tema};
+use crate::tipos::{config_dir, ConexionCfg, RegistroQuery, Tema};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
+
+pub fn cargar_historial() -> Vec<RegistroQuery> {
+    let ruta = config_dir().join("history.json");
+    fs::read_to_string(ruta)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn guardar_historial(lista: &[RegistroQuery]) {
+    let dir = config_dir();
+    let _ = fs::create_dir_all(&dir);
+    let ruta = dir.join("history.json");
+    if let Ok(json) = serde_json::to_string_pretty(lista) {
+        let _ = fs::write(ruta, json);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigApp {
